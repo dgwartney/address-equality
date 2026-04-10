@@ -10,6 +10,12 @@ require("dotenv").config();
 
 // fetch is available globally in Node.js 18+ — no import required
 
+// ── Constants ────────────────────────────────────────────────────────────────
+
+const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
+const ANTHROPIC_API_VERSION = "2023-06-01";
+const SMARTY_API_URL = "https://us-street.api.smarty.com/street-address";
+
 // ── Environment validation ───────────────────────────────────────────────────
 
 const missing = ["ANTHROPIC_API_KEY", "SMARTY_AUTH_ID", "SMARTY_AUTH_TOKEN"].filter(
@@ -30,12 +36,12 @@ class LLMClient {
   }
 
   async complete(system, userContent) {
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
+    const res = await fetch(ANTHROPIC_API_URL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "x-api-key": this.apiKey,
-        "anthropic-version": "2023-06-01",
+        "anthropic-version": ANTHROPIC_API_VERSION,
       },
       body: JSON.stringify({
         model: this.model,
@@ -44,6 +50,12 @@ class LLMClient {
         messages: [{ role: "user", content: userContent }],
       }),
     });
+
+    if (!res.ok) {
+      const body = await res.text();
+      throw new Error(`Anthropic API error ${res.status}: ${body}`);
+    }
+
     const data = await res.json();
     return data.content?.map((b) => b.text || "").join("") || "";
   }
@@ -67,9 +79,13 @@ class SmartyClient {
       zipcode: parsed.zip || "",
     });
 
-    const res = await fetch(
-      `https://us-street.api.smarty.com/street-address?${params}`
-    );
+    const res = await fetch(`${SMARTY_API_URL}?${params}`);
+
+    if (!res.ok) {
+      const body = await res.text();
+      throw new Error(`Smarty API error ${res.status}: ${body}`);
+    }
+
     const results = await res.json();
 
     if (!Array.isArray(results) || !results.length) {
@@ -98,9 +114,10 @@ class SmartyClient {
 // ── AddressValidator ─────────────────────────────────────────────────────────
 
 class AddressValidator {
-  constructor(llmClient, smartyClient) {
+  constructor(llmClient, smartyClient, { logger = console } = {}) {
     this.llm = llmClient;
     this.smarty = smartyClient;
+    this.log = (msg) => logger.log(msg);
   }
 
   async parse(rawInput) {
@@ -121,44 +138,51 @@ Return ONLY valid JSON — no markdown fences, no commentary. Schema:
 If the input is clearly not an address, return: { "error": "Not a recognizable address" }`;
 
     const text = await this.llm.complete(system, rawInput);
-    return JSON.parse(text.replace(/```json|```/g, "").trim());
+
+    try {
+      return JSON.parse(text.replace(/```json|```/g, "").trim());
+    } catch {
+      throw new Error(`LLM returned unparseable response: ${text}`);
+    }
   }
 
   async validate(parsed) {
     return this.smarty.lookup(parsed);
   }
 
-  async interpret(rawInput, parsed, validation) {
+  async interpret(rawInput, parsed, validation, matchResult) {
     const system = `You explain address validation results to a business user.
 Be concise (2-3 sentences). If the address failed, suggest what might be wrong.
 If valid, confirm and note whether it is residential or commercial.`;
 
     return this.llm.complete(
       system,
-      `Original input: "${rawInput}"\nParsed: ${JSON.stringify(parsed)}\nValidation: ${JSON.stringify(validation)}\n\nSummarize for the user.`
+      `Original input: "${rawInput}"\nParsed: ${JSON.stringify(parsed)}\nValidation: ${JSON.stringify(validation)}\nMatch result: ${JSON.stringify(matchResult)}\n\nSummarize for the user.`
     );
   }
 
-  // Normalize a standardized address to a comparable string
   normalize(standardized) {
     return [
       standardized.street?.toUpperCase().trim(),
       standardized.city?.toUpperCase().trim(),
       standardized.state?.toUpperCase().trim(),
-      standardized.zip?.split("-")[0].trim(), // compare 5-digit zip only
+      standardized.zip?.split("-")[0],  // compare 5-digit zip only
     ]
       .filter(Boolean)
       .join("|");
   }
 
   match(validationA, validationB) {
-    if (!validationA.valid || !validationB.valid) {
-      return {
-        isMatch: false,
-        reason: !validationA.valid
+    const aInvalid = !validationA.valid;
+    const bInvalid = !validationB.valid;
+
+    if (aInvalid || bInvalid) {
+      const reason = aInvalid && bInvalid
+        ? "Both addresses are invalid"
+        : aInvalid
           ? "Reference address is invalid"
-          : "Input address is invalid",
-      };
+          : "Input address is invalid";
+      return { isMatch: false, reason };
     }
 
     const normA = this.normalize(validationA.standardized);
@@ -174,59 +198,57 @@ If valid, confirm and note whether it is residential or commercial.`;
   async run(referenceInput, userInput) {
     const separator = "─".repeat(60);
 
-    console.log(`\n${separator}`);
-    console.log(`Reference: "${referenceInput}"`);
-    console.log(`Input:     "${userInput}"`);
-    console.log(separator);
+    this.log(`\n${separator}`);
+    this.log(`Reference: "${referenceInput}"`);
+    this.log(`Input:     "${userInput}"`);
+    this.log(separator);
 
     // Parse both addresses
-    console.log("\n① Parsing addresses with LLM…");
+    this.log("\n① Parsing addresses with LLM…");
     const [parsedRef, parsedUser] = await Promise.all([
       this.parse(referenceInput),
       this.parse(userInput),
     ]);
 
     if (parsedRef.error) {
-      console.log(`   Reference address error: ${parsedRef.error}`);
+      this.log(`   Reference address error: ${parsedRef.error}`);
       return { success: false, error: parsedRef.error };
     }
     if (parsedUser.error) {
-      console.log(`   Input address error: ${parsedUser.error}`);
+      this.log(`   Input address error: ${parsedUser.error}`);
       return { success: false, error: parsedUser.error };
     }
 
-    console.log("   Reference parsed:", JSON.stringify(parsedRef));
-    console.log("   Input parsed:    ", JSON.stringify(parsedUser));
+    this.log("   Reference parsed: " + JSON.stringify(parsedRef));
+    this.log("   Input parsed:     " + JSON.stringify(parsedUser));
 
     // Validate both against USPS
-    console.log("\n② Validating with postal API…");
+    this.log("\n② Validating with postal API…");
     const [validationRef, validationUser] = await Promise.all([
       this.validate(parsedRef),
       this.validate(parsedUser),
     ]);
 
-    console.log("   Reference:", JSON.stringify(validationRef));
-    console.log("   Input:    ", JSON.stringify(validationUser));
+    this.log("   Reference: " + JSON.stringify(validationRef));
+    this.log("   Input:     " + JSON.stringify(validationUser));
 
     // Compare
-    console.log("\n③ Comparing addresses…");
+    this.log("\n③ Comparing addresses…");
     const matchResult = this.match(validationRef, validationUser);
-    console.log(
-      matchResult.isMatch
-        ? "   ✓ Addresses MATCH"
-        : `   ✗ Addresses DO NOT match`
-    );
+    this.log(matchResult.isMatch ? "   ✓ Addresses MATCH" : "   ✗ Addresses DO NOT match");
     if (!matchResult.isMatch && matchResult.reason) {
-      console.log(`   Reason: ${matchResult.reason}`);
+      this.log(`   Reason: ${matchResult.reason}`);
     }
 
     // Interpret
-    console.log("\n④ Interpreting with LLM…");
-    const interpretation = await this.interpret(userInput, parsedUser, {
-      ...validationUser,
-      matchResult,
-    });
-    console.log(`   ${interpretation}`);
+    this.log("\n④ Interpreting with LLM…");
+    const interpretation = await this.interpret(
+      userInput,
+      parsedUser,
+      validationUser,
+      matchResult
+    );
+    this.log(`   ${interpretation}`);
 
     return {
       success: true,
