@@ -21,6 +21,7 @@ const SMARTY_API_URL = "https://us-street.api.smarty.com/street-address";
 const missing = ["ANTHROPIC_API_KEY", "SMARTY_AUTH_ID", "SMARTY_AUTH_TOKEN"].filter(
   (k) => !process.env[k]
 );
+/* istanbul ignore next */
 if (missing.length && require.main === module) {
   console.error(`Missing required environment variables: ${missing.join(", ")}`);
   console.error("Copy .env.example to .env and fill in the values.");
@@ -262,6 +263,7 @@ If valid, confirm and note whether it is residential or commercial.`;
 
 // ── CLI Entry Point ──────────────────────────────────────────────────────────
 
+/* istanbul ignore next */
 if (require.main === module) {
   const args = process.argv.slice(2);
 
