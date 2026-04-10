@@ -8,6 +8,8 @@
 
 require("dotenv").config();
 
+// fetch is available globally in Node.js 18+ — no import required
+
 // ── Environment validation ───────────────────────────────────────────────────
 
 const missing = ["ANTHROPIC_API_KEY", "SMARTY_AUTH_ID", "SMARTY_AUTH_TOKEN"].filter(
