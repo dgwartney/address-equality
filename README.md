@@ -101,6 +101,46 @@ SMARTY_AUTH_ID=your-smarty-auth-id
 SMARTY_AUTH_TOKEN=your-smarty-auth-token
 ```
 
+## Using without a package manager
+
+The only runtime dependency is `dotenv`, which is used to load credentials from a `.env` file. You can avoid it entirely by supplying the environment variables directly. The three classes (`LLMClient`, `SmartyClient`, `AddressValidator`) have no dependencies of their own — only the CLI entry point and `.env` loading use external packages.
+
+**Node.js 20.6 or later** — use the built-in `--env-file` flag:
+
+```bash
+cp .env.example .env
+# fill in .env, then:
+node --env-file=.env address-validator.js "<reference>" "<input>"
+```
+
+**Node.js 18–19** — export the variables in your shell before running:
+
+```bash
+export ANTHROPIC_API_KEY=your-anthropic-api-key
+export SMARTY_AUTH_ID=your-smarty-auth-id
+export SMARTY_AUTH_TOKEN=your-smarty-auth-token
+node address-validator.js "<reference>" "<input>"
+```
+
+Or prefix them inline for a one-off run:
+
+```bash
+ANTHROPIC_API_KEY=... SMARTY_AUTH_ID=... SMARTY_AUTH_TOKEN=... \
+  node address-validator.js "<reference>" "<input>"
+```
+
+When embedding the classes in another script without a module system, copy the three class definitions and constants directly from `address-validator.js` (lines 15–288, stopping before `module.exports`) and pass credentials directly to the constructors:
+
+```js
+// Paste the class definitions here (no require/import needed)
+// ...LLMClient, SmartyClient, AddressValidator...
+
+const validator = new AddressValidator(
+  new LLMClient("your-anthropic-api-key"),
+  new SmartyClient("your-smarty-auth-id", "your-smarty-auth-token")
+);
+```
+
 ## Using in your own JavaScript program
 
 Import the three classes and wire them together:
@@ -243,6 +283,266 @@ npm test
 ```
 
 Tests mock both the LLM and Smarty clients so no API credentials are required.
+
+---
+
+## Using as a Kore AI Agent Platform Code Tool
+
+Kore AI [Code Tools](https://docs.kore.ai/agent-platform/tools/code/) run JavaScript in a sandboxed Node.js environment. There is no file system, no `require()`, and no npm packages — but `fetch` is available natively. Credentials are injected via `context.env` rather than `process.env`.
+
+Because the three classes in this library (`LLMClient`, `SmartyClient`, `AddressValidator`) have no `require` calls of their own, they can be pasted directly into the code tool editor and wrapped in the required `execute` function.
+
+### 1. Configure environment variables
+
+In the code tool's **Environment** tab, add three entries and mark each as a secret:
+
+| Name | Value |
+|---|---|
+| `ANTHROPIC_API_KEY` | Your Anthropic API key |
+| `SMARTY_AUTH_ID` | Your Smarty Auth ID |
+| `SMARTY_AUTH_TOKEN` | Your Smarty Auth Token |
+
+### 2. Define input parameters
+
+In the **Input Parameters** tab, add two string parameters:
+
+| Name | Type | Description |
+|---|---|---|
+| `referenceAddress` | string | The known, trusted address to compare against |
+| `userInput` | string | The address supplied by the user or external system |
+
+### 3. Paste the code
+
+Create a new Code Tool and paste the following into the editor. The class definitions are copied verbatim from `address-validator.js` — only the entry point changes.
+
+```javascript
+// ── Constants ────────────────────────────────────────────────────────────────
+
+const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
+const ANTHROPIC_API_VERSION = "2023-06-01";
+const SMARTY_API_URL = "https://us-street.api.smarty.com/street-address";
+
+// ── LLMClient ────────────────────────────────────────────────────────────────
+
+class LLMClient {
+  constructor(apiKey, model = "claude-sonnet-4-6") {
+    this.apiKey = apiKey;
+    this.model = model;
+  }
+
+  async complete(system, userContent) {
+    const res = await fetch(ANTHROPIC_API_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": this.apiKey,
+        "anthropic-version": ANTHROPIC_API_VERSION,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        max_tokens: 512,
+        system,
+        messages: [{ role: "user", content: userContent }],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text();
+      throw new Error(`Anthropic API error ${res.status}: ${body}`);
+    }
+
+    const data = await res.json();
+    return data.content?.map((b) => b.text || "").join("") || "";
+  }
+}
+
+// ── SmartyClient ─────────────────────────────────────────────────────────────
+
+class SmartyClient {
+  constructor(authId, authToken) {
+    this.authId = authId;
+    this.authToken = authToken;
+  }
+
+  async lookup(parsed) {
+    const params = new URLSearchParams({
+      "auth-id": this.authId,
+      "auth-token": this.authToken,
+      street: parsed.street,
+      city: parsed.city || "",
+      state: parsed.state || "",
+      zipcode: parsed.zip || "",
+    });
+
+    const res = await fetch(`${SMARTY_API_URL}?${params}`);
+
+    if (!res.ok) {
+      const body = await res.text();
+      throw new Error(`Smarty API error ${res.status}: ${body}`);
+    }
+
+    const results = await res.json();
+
+    if (!Array.isArray(results) || !results.length) {
+      return { valid: false, reason: "Address not found in USPS database" };
+    }
+
+    const match = results[0];
+    return {
+      valid: true,
+      deliverable: match.analysis.dpv_match_code === "Y",
+      standardized: {
+        street: match.delivery_line_1,
+        city: match.components.city_name,
+        state: match.components.state_abbreviation,
+        zip: `${match.components.zipcode}-${match.components.plus4_code}`,
+      },
+      metadata: {
+        rdi: match.metadata.rdi,
+        lat: match.metadata.latitude,
+        lon: match.metadata.longitude,
+      },
+    };
+  }
+}
+
+// ── AddressValidator ─────────────────────────────────────────────────────────
+
+class AddressValidator {
+  constructor(llmClient, smartyClient, { logger = console } = {}) {
+    this.llm = llmClient;
+    this.smarty = smartyClient;
+    this.log = (msg) => logger.log(msg);
+  }
+
+  async parse(rawInput) {
+    const system = `You are an address parsing assistant. Extract structured US address
+components from the user's free-text input.
+
+Return ONLY valid JSON — no markdown fences, no commentary. Schema:
+{
+  "street": "string",
+  "unit": "string or null",
+  "city": "string",
+  "state": "string (2-letter abbreviation)",
+  "zip": "string (5 or 9 digit) or null",
+  "confidence": "high | medium | low",
+  "notes": "string or null"
+}
+
+If the input is clearly not an address, return: { "error": "Not a recognizable address" }`;
+
+    const text = await this.llm.complete(system, rawInput);
+
+    try {
+      return JSON.parse(text.replace(/```json|```/g, "").trim());
+    } catch {
+      throw new Error(`LLM returned unparseable response: ${text}`);
+    }
+  }
+
+  async validate(parsed) {
+    return this.smarty.lookup(parsed);
+  }
+
+  async interpret(rawInput, parsed, validation, matchResult) {
+    const system = `You explain address validation results to a business user.
+Be concise (2-3 sentences). If the address failed, suggest what might be wrong.
+If valid, confirm and note whether it is residential or commercial.`;
+
+    return this.llm.complete(
+      system,
+      `Original input: "${rawInput}"\nParsed: ${JSON.stringify(parsed)}\nValidation: ${JSON.stringify(validation)}\nMatch result: ${JSON.stringify(matchResult)}\n\nSummarize for the user.`
+    );
+  }
+
+  normalize(standardized) {
+    return [
+      standardized.street?.toUpperCase().trim(),
+      standardized.city?.toUpperCase().trim(),
+      standardized.state?.toUpperCase().trim(),
+      standardized.zip?.split("-")[0],
+    ]
+      .filter(Boolean)
+      .join("|");
+  }
+
+  match(validationA, validationB) {
+    const aInvalid = !validationA.valid;
+    const bInvalid = !validationB.valid;
+
+    if (aInvalid || bInvalid) {
+      const reason = aInvalid && bInvalid
+        ? "Both addresses are invalid"
+        : aInvalid
+          ? "Reference address is invalid"
+          : "Input address is invalid";
+      return { isMatch: false, reason };
+    }
+
+    const normA = this.normalize(validationA.standardized);
+    const normB = this.normalize(validationB.standardized);
+
+    return {
+      isMatch: normA === normB,
+      normalizedReference: normA,
+      normalizedInput: normB,
+    };
+  }
+
+  async run(referenceInput, userInput) {
+    const [parsedRef, parsedUser] = await Promise.all([
+      this.parse(referenceInput),
+      this.parse(userInput),
+    ]);
+
+    if (parsedRef.error) return { success: false, error: parsedRef.error };
+    if (parsedUser.error) return { success: false, error: parsedUser.error };
+
+    const [validationRef, validationUser] = await Promise.all([
+      this.validate(parsedRef),
+      this.validate(parsedUser),
+    ]);
+
+    const matchResult = this.match(validationRef, validationUser);
+    const interpretation = await this.interpret(userInput, parsedUser, validationUser, matchResult);
+
+    return {
+      success: true,
+      reference: { parsed: parsedRef, validation: validationRef },
+      input: { parsed: parsedUser, validation: validationUser },
+      matchResult,
+      interpretation,
+    };
+  }
+}
+
+// ── Kore AI Code Tool entry point ────────────────────────────────────────────
+
+async function execute(input, context) {
+  const { referenceAddress, userInput } = input;
+
+  const validator = new AddressValidator(
+    new LLMClient(context.env.ANTHROPIC_API_KEY),
+    new SmartyClient(context.env.SMARTY_AUTH_ID, context.env.SMARTY_AUTH_TOKEN),
+    { logger: { log: () => {} } }  // suppress console output in the platform
+  );
+
+  return validator.run(referenceAddress, userInput);
+}
+```
+
+> The `run()` method's logging is suppressed with a no-op logger. The platform captures the return value of `execute()` as the tool's output, so logging to console is not needed.
+
+### 4. Tool output
+
+The tool returns the same result object described in the [Result object](#result-object) section above. In an agent prompt or downstream workflow node, reference the output fields using context variables:
+
+```
+{{context.steps.<ToolNodeName>.output.matchResult.isMatch}}
+{{context.steps.<ToolNodeName>.output.interpretation}}
+{{context.steps.<ToolNodeName>.output.input.validation.standardized.street}}
+```
 
 ---
 
