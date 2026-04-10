@@ -115,6 +115,20 @@ const validator = new AddressValidator(
 );
 ```
 
+`AddressValidator` accepts an optional third argument with configuration options:
+
+| Option | Default | Description |
+|---|---|---|
+| `logger` | `console` | Object with a `log(msg)` method. Pass `{ log: () => {} }` to suppress all output. |
+
+```js
+// Suppress all console output
+const validator = new AddressValidator(llm, smarty, { logger: { log: () => {} } });
+
+// Route output to your own logger
+const validator = new AddressValidator(llm, smarty, { logger: myLogger });
+```
+
 ### Check if two addresses match
 
 Pass the known reference address as the first argument and the unknown address as the second. The result tells you whether they resolve to the same USPS-standardized address.
@@ -156,8 +170,10 @@ if (result.matchResult.isMatch) {
     isMatch: true | false,
     normalizedReference: "1600 PENNSYLVANIA AVE NW|WASHINGTON|DC|20500",
     normalizedInput:     "1600 PENNSYLVANIA AVE NW|WASHINGTON|DC|20500",
-    // or, if an address was invalid:
+    // or, if one or both addresses were invalid:
     reason: "Reference address is invalid"
+          | "Input address is invalid"
+          | "Both addresses are invalid"
   },
   interpretation: "Both addresses are valid and refer to the same location..."
 }
@@ -179,6 +195,8 @@ if (!result.success) {
   console.log("Addresses are valid but do not match");
 }
 ```
+
+Network or API failures (e.g., invalid credentials, HTTP errors) throw an `Error` with a descriptive message such as `"Anthropic API error 429: Rate limit exceeded"` or `"Smarty API error 401: Unauthorized"`. Wrap calls in try/catch if you need to handle these separately from logic errors.
 
 ### Using the pipeline steps individually
 
