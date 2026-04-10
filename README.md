@@ -546,13 +546,24 @@ async function execute(input, context) {
 
 ### 4. Tool output
 
-The tool returns the same result object described in the [Result object](#result-object) section above. In an agent prompt or downstream workflow node, reference the output fields using context variables:
+The `execute` function returns the same result object described in the [Result object](#result-object) section above. Configure how the platform exposes that output using the **Output Parameters** tab in the tool editor. There are three modes:
 
-```
-{{context.steps.<ToolNodeName>.output.matchResult.isMatch}}
-{{context.steps.<ToolNodeName>.output.interpretation}}
-{{context.steps.<ToolNodeName>.output.input.validation.standardized.street}}
-```
+| Mode | When to use |
+|---|---|
+| **Use Complete Tool Output** | Pass the full result object to the agent as-is (default). The agent receives all fields and can reason over them. |
+| **Include Tool Response in Artifacts** | Store the full response in the `artifacts` field of the Execute API response instead of routing it to the agent. |
+| **Define Custom Parameters** | Extract specific fields by name and JSON path. Use this to expose only the values the agent needs. |
+
+**Recommended custom parameters for this tool:**
+
+| Name | Type | Path |
+|---|---|---|
+| `isMatch` | boolean | `matchResult.isMatch` |
+| `interpretation` | string | `interpretation` |
+| `reason` | string | `matchResult.reason` |
+| `standardizedStreet` | string | `input.validation.standardized.street` |
+
+Set **Route to** to **Agent** so the extracted values are available for agent reasoning, or **Artifacts** to return them directly in the API response.
 
 ---
 
