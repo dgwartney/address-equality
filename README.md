@@ -1,13 +1,23 @@
 # Address Validator
 
-Validates a user-supplied address against a known reference address to determine if they refer to the same location. Uses Claude (LLM) to parse free-text input and the [Smarty US Street Address API](https://www.smarty.com/docs/cloud/us-street-api) to standardize and verify both addresses against the USPS database before comparing them.
+Confirms that an address provided by a user matches the address on file in a system of record — a common step in identity verification, account authentication, and fraud prevention workflows. For example: verifying that a caller's stated address matches what is stored in a CRM, or confirming a customer's billing address before processing a sensitive transaction.
+
+The library handles the full normalization problem: users rarely type addresses exactly as they appear in a database. It uses Claude to parse free-text input into structured components and the [Smarty US Street Address API](https://www.smarty.com/docs/cloud/us-street-api) to standardize both addresses against the USPS database before comparing them. This means `"1600 Penn Ave NW Washington DC"` and `"1600 Pennsylvania Avenue Northwest, Washington, D.C. 20500"` correctly resolve to the same address.
+
+## Use cases
+
+- **Identity verification** — confirm a user-provided address matches the one on file before granting access or completing a transaction
+- **Account authentication** — use address as a knowledge-based factor in a multi-step verification flow
+- **Fraud prevention** — flag mismatches between a stated address and a system of record for manual review
+- **Data quality** — standardize and deduplicate addresses across systems using USPS-canonical forms
+- **Contact center agents** — give AI agents a reliable, structured way to verify caller identity without brittle string matching
 
 ## How it works
 
 1. **Parse** — Claude extracts structured components (street, city, state, zip) from both free-text addresses
 2. **Validate** — Smarty standardizes each address against the USPS database
-3. **Compare** — The two standardized addresses are normalized and compared
-4. **Interpret** — Claude summarizes the result in plain language
+3. **Compare** — The two USPS-standardized addresses are normalized and compared field-by-field
+4. **Interpret** — Claude summarizes the result in plain language, noting whether the address is residential or commercial
 
 ## Prerequisites
 
